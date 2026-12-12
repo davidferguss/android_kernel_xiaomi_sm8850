@@ -1,0 +1,2 @@
+# Keep the GKI release prefix (6.12.x-android16-7) intact: libvintf parses it.
+CONFIG_LOCALVERSION="-4k-Skyline"
