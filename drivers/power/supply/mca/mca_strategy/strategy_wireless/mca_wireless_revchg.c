@@ -516,6 +516,18 @@ static int mca_wireless_rev_charger_adapter_config(int enable)
 	return ret;
 }
 
+/*
+ * The hboost control is optional: not every wireless chip implements it, so a
+ * missing op must not be reported as a failure to switch the boost.
+ */
+static int mca_wireless_rev_set_hboost(bool enable)
+{
+	int ret = platform_class_wireless_set_hboost_enable(
+		WIRELESS_ROLE_MASTER, enable);
+
+	return ret == -EOPNOTSUPP ? 0 : ret;
+}
+
 static int mca_wireless_rev_charger_boost_config(int enable)
 {
 	int ret = 0;
@@ -576,8 +588,7 @@ static int mca_wireless_rev_charger_boost_config(int enable)
 		if (power_good)
 			return -1;
 
-		ret |= platform_class_wireless_set_hboost_enable(
-			WIRELESS_ROLE_MASTER, true);
+		ret |= mca_wireless_rev_set_hboost(true);
 		msleep(20);
 		while (retry_cnt < 3) {
 			ret = platform_class_wireless_check_i2c_is_ok(
@@ -594,8 +605,7 @@ static int mca_wireless_rev_charger_boost_config(int enable)
 	} else {
 		src_voltage = (info->rev_boost_src << 16) | otg_boost_vol;
 		mca_log_err("close boost!!!");
-		ret |= platform_class_wireless_set_hboost_enable(
-			WIRELESS_ROLE_MASTER, false);
+		ret |= mca_wireless_rev_set_hboost(false);
 		ret |= platform_class_buckchg_ops_set_boost_voltage(
 			MAIN_BUCK_CHARGER, src_voltage);
 		ret |= platform_class_buckchg_ops_set_boost_enable(
@@ -699,8 +709,7 @@ static int mca_wireless_rev_firmware_update_boost_config(int enable)
 			}
 		}
 
-		ret |= platform_class_wireless_set_hboost_enable(
-			WIRELESS_ROLE_MASTER, true);
+		ret |= mca_wireless_rev_set_hboost(true);
 		msleep(20);
 		while (retry_cnt < 3) {
 			ret = platform_class_wireless_check_i2c_is_ok(
@@ -713,8 +722,7 @@ static int mca_wireless_rev_firmware_update_boost_config(int enable)
 		}
 	} else {
 		src_voltage = (info->rev_boost_src << 16) | otg_boost_vol;
-		ret |= platform_class_wireless_set_hboost_enable(
-			WIRELESS_ROLE_MASTER, false);
+		ret |= mca_wireless_rev_set_hboost(false);
 		ret |= platform_class_buckchg_ops_set_boost_voltage(
 			MAIN_BUCK_CHARGER, src_voltage);
 		ret |= platform_class_buckchg_ops_set_boost_enable(
