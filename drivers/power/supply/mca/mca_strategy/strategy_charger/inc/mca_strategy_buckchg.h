@@ -67,6 +67,11 @@
 #define CHARGE_WLS_REVCHG_INPUT_QC2 500
 #define CHARGE_MONITOR_WORK_NORMAL_INTERVAL 10000
 #define CHARGE_MONITOR_WORK_FAST_INTERVAL 5000
+#define CHARGE_INPUT_STUCK_TIME_MS 8000
+#define CHARGE_INPUT_STUCK_IBUS_UA 50000
+#define CHARGE_INPUT_STUCK_VBUS_UV 4000000
+#define CHARGE_INPUT_REOPEN_DELAY_MS 1000
+#define CHARGE_INPUT_REOPEN_MAX_RETRY 3
 #define WLS_REVCHG_FAST_INTERVAL 3000
 #define WLS_REVCHG_NORMAL_INTERVAL 4000
 #define WLS_REVCHG_SLOW_INTERVAL 6000
@@ -200,6 +205,7 @@ struct strategy_buckchg_dev {
 	struct strategy_buckchg_proc_data proc_data;
 	struct adapter_power_cap_info pwr_cap;
 	struct delayed_work monitor_work;
+	struct delayed_work input_reopen_work;
 	struct delayed_work sw_cv_work;
 	struct delayed_work base_flip_sw_cv_work;
 	struct delayed_work wls_revchg_monitor_work;
@@ -237,6 +243,8 @@ struct strategy_buckchg_dev {
 	int support_charge_more;
 	int support_low_voltage_high_current_keep_buck_chg;
 	int cold_hot_zone_cnt;
+	ktime_t input_stuck_since;
+	int input_reopen_cnt;
 	int soc_limit_more_enable;
 	bool reverse_auth;
 	int otg_boost_src;

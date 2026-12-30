@@ -873,6 +873,10 @@ static void strategy_buckchg_stop_charging(struct strategy_buckchg_dev *info)
 {
 	mca_log_info("stop charging\n");
 	cancel_delayed_work_sync(&info->monitor_work);
+	cancel_delayed_work_sync(&info->input_reopen_work);
+	mca_vote(info->input_suppend_voter, "input_reopen", false, 0);
+	info->input_stuck_since = 0;
+	info->input_reopen_cnt = 0;
 	cancel_delayed_work_sync(&info->wls_revchg_monitor_work);
 	cancel_delayed_work_sync(&info->check_pd_secret_work);
 	cancel_delayed_work(&info->sw_cv_work);
@@ -2494,6 +2498,57 @@ static void strategy_buckchg_debug_soc_limit(struct strategy_buckchg_dev *info,
 				  MCA_EVENT_DEBUG_CTRL_SOC_LIMIT, en);
 }
 
+static void strategy_buckchg_input_reopen_workfunc(struct work_struct *work)
+{
+	struct strategy_buckchg_dev *info = container_of(
+		work, struct strategy_buckchg_dev, input_reopen_work.work);
+
+	mca_vote(info->input_suppend_voter, "input_reopen", false, 0);
+}
+
+/*
+ * After a reboot the PMIC can stay in the charging disabled state with a valid
+ * vbus and no input current. Toggling the charge enable bit or plugging the
+ * cable again does not wake it up, but closing the input and opening it again
+ * does. Only do it once the state has lasted for a while, as the charger also
+ * reports it for a moment on every connection, and a few times at most.
+ *
+ * Returns true if the input has been closed; input_reopen_work opens it.
+ */
+static bool strategy_buckchg_reopen_input(struct strategy_buckchg_dev *info,
+					  int pmic_status)
+{
+	ktime_t now = ktime_get_boottime();
+
+	if (pmic_status != MCA_BATT_CHGR_STATUS_CHARGING_DISABLED ||
+	    info->proc_data.ibus >= CHARGE_INPUT_STUCK_IBUS_UA ||
+	    info->proc_data.vbus < CHARGE_INPUT_STUCK_VBUS_UV ||
+	    mca_get_effective_result(info->input_limit_voter) <= 0) {
+		info->input_stuck_since = 0;
+		return false;
+	}
+
+	if (!info->input_stuck_since) {
+		info->input_stuck_since = now;
+		return false;
+	}
+
+	if (info->input_reopen_cnt >= CHARGE_INPUT_REOPEN_MAX_RETRY ||
+	    ktime_ms_delta(now, info->input_stuck_since) <
+		    CHARGE_INPUT_STUCK_TIME_MS)
+		return false;
+
+	info->input_stuck_since = 0;
+	info->input_reopen_cnt++;
+	mca_log_err("no input current, reopen input: vbus=%d ibus=%d retry=%d\n",
+		    info->proc_data.vbus, info->proc_data.ibus,
+		    info->input_reopen_cnt);
+	mca_vote(info->input_suppend_voter, "input_reopen", true, 1);
+	schedule_delayed_work(&info->input_reopen_work,
+			      msecs_to_jiffies(CHARGE_INPUT_REOPEN_DELAY_MS));
+	return true;
+}
+
 static void strategy_buckchg_monitor_workfunc(struct work_struct *work)
 {
 	struct strategy_buckchg_dev *info = container_of(
@@ -2559,6 +2614,7 @@ qc_status:
 					   &quick_charge_status);
 	if (quick_charge_status == MCA_QUICK_CHG_STS_CHARGING) {
 		info->cold_hot_zone_cnt = 0;
+		info->input_stuck_since = 0;
 		goto out;
 	}
 
@@ -2604,6 +2660,9 @@ qc_status:
 	vterm = mca_get_effective_result(info->vterm_voter);
 	input_suspned = mca_get_effective_result(info->input_suppend_voter);
 	chg_en = mca_get_effective_result(info->chg_enable_voter);
+	if (!chg_en || input_suspned ||
+	    info->proc_data.chg_status != MCA_BUCK_CHG_NO_CHARGING)
+		info->input_stuck_since = 0;
 	if (vterm >= STATEGY_CHARGE_VTERM_LOW_TH && !input_suspned) {
 		if (chg_en &&
 		    info->proc_data.chg_status == MCA_BUCK_CHG_NO_CHARGING) {
@@ -2613,16 +2672,20 @@ qc_status:
 
 			if (!strategy_class_fg_ops_get_current(&fg_current) &&
 			    fg_current < 0) {
+				info->input_stuck_since = 0;
 				mca_log_info("skip buck recovery while battery is charging: ibat=%d\n",
 					     fg_current);
 			} else {
 				status_ret = platform_class_buckchg_ops_get_chg_status(
 					MAIN_BUCK_CHARGER, &pmic_status);
-				disable_ret = strategy_class_buckchg_ops_set_chg(info, false);
-				enable_ret = strategy_class_buckchg_ops_set_chg(info, true);
-				mca_log_err("recover buck charging: pmic_status=%d status_ret=%d disable_ret=%d enable_ret=%d ibat=%d\n",
-					    pmic_status, status_ret, disable_ret,
-					    enable_ret, fg_current);
+				if (status_ret ||
+				    !strategy_buckchg_reopen_input(info, pmic_status)) {
+					disable_ret = strategy_class_buckchg_ops_set_chg(info, false);
+					enable_ret = strategy_class_buckchg_ops_set_chg(info, true);
+					mca_log_err("recover buck charging: pmic_status=%d status_ret=%d disable_ret=%d enable_ret=%d ibat=%d\n",
+						    pmic_status, status_ret, disable_ret,
+						    enable_ret, fg_current);
+				}
 			}
 		}
 	}
@@ -3441,6 +3504,8 @@ static int strategy_buckchg_class_probe(struct platform_device *pdev)
 	info->vbat_ov_count = 0;
 	INIT_DELAYED_WORK(&info->monitor_work,
 			  strategy_buckchg_monitor_workfunc);
+	INIT_DELAYED_WORK(&info->input_reopen_work,
+			  strategy_buckchg_input_reopen_workfunc);
 	INIT_DELAYED_WORK(&info->sw_cv_work, strategy_buckchg_sw_cv_workfunc);
 	INIT_DELAYED_WORK(&info->base_flip_sw_cv_work,
 			  strategy_buckchg_base_flip_sw_cv_workfunc);
